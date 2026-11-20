@@ -222,3 +222,180 @@ def test_option_is_disabled_by_default():
     option = next(param for param in descriptor["params"] if param["name"] == "use_original_schema")
     assert option["type"] == "BOOLEAN"
     assert option["defaultValue"] is False
+
+
+@pytest.mark.parametrize("filename,sas_format", [
+    ("cars.sas7bdat", "sas7bdat"), ("airline.sas7bdat", "sas7bdat"),
+    ("mixed.xpt", "xport"), ("datetime.sas7bdat", "sas7bdat"),
+    ("highdate.sas7bdat", "sas7bdat"),
+])
+@pytest.mark.parametrize("dump", [False, True])
+@pytest.mark.parametrize("schema", [None, {"columns": []}])
+def test_integer_detection_real_files(formatter_module, filename, sas_format, dump, schema):
+    config = {"sas_format": sas_format, "chunksize": 1, "dump_to_file": dump}
+    original, original_rows = extract(formatter_module, filename, dict(config, use_original_schema=True), schema)
+    detected, rows = extract(formatter_module, filename, dict(config, detect_integers=True), schema)
+    expected_types = {
+        "cars.sas7bdat": ["DOUBLE", "INT", "DOUBLE", "INT"],
+        "airline.sas7bdat": ["INT", "DOUBLE", "DOUBLE", "DOUBLE", "DOUBLE", "DOUBLE"],
+        "mixed.xpt": ["DOUBLE", "STRING", "DATEONLY", "DATETIMENOTZ"],
+        "datetime.sas7bdat": ["DATEONLY", "DATEONLY", "DATETIMENOTZ", "DATETIMENOTZ", "DATEONLY"],
+        "highdate.sas7bdat": ["INT", "DATEONLY"],
+    }[filename]
+    assert [c["type"] for c in detected] == expected_types
+    assert [c["name"] for c in detected] == [c["name"] for c in original]
+    assert rows == original_rows
+    for column in detected:
+        if column["type"] in ("INT", "BIGINT"):
+            assert all(type(row[column["name"]]) is int for row in rows if row[column["name"]] is not None)
+    json.dumps(rows, allow_nan=False)
+
+
+@pytest.mark.parametrize("sas_format", ["sas7bdat", "xport"])
+@pytest.mark.parametrize("values,expected", [
+    ([None, None], "DOUBLE"),
+    ([None, 0.0, 1.0, None], "BOOLEAN"),
+    ([0.0, 0.0], "BOOLEAN"),
+    ([1.0, None, 1.0], "BOOLEAN"),
+    ([0.0, None, 1.0, 2.0], "INT"),
+    ([2.0, 1.0, 0.0], "INT"),
+    ([1.0, -1.0, 0.0], "INT"),
+    ([None, 0.0, -1.0, 42.0], "INT"),
+    ([float(-(2**31)), float(2**31 - 1)], "INT"),
+    ([1.0, float(2**31)], "BIGINT"),
+    ([float(-(2**31) - 1), 1.0], "BIGINT"),
+    ([float(-(2**63)), float(2**63 - 1024)], "BIGINT"),
+    ([1.0, float(2**63)], "DOUBLE"),
+    ([float(-(2**63) - 2048)], "DOUBLE"),
+    ([1.0, None, 2.5], "DOUBLE"),
+    ([1.0, 1.0000000000000002], "DOUBLE"),
+    ([1.0, float("inf")], "DOUBLE"),
+    ([float("-inf"), 1.0], "DOUBLE"),
+    ([], "DOUBLE"),
+])
+def test_integer_detection_all_chunks_and_bounds(formatter_module, monkeypatch, sas_format, values, expected):
+    readers = []
+
+    class Reader:
+        columns = [SimpleNamespace(name="num", ctype=b"d", format="")]
+        fields = [{"name": b"num", "ntype": 1}]
+
+        def __init__(self):
+            self.chunks = iter(pd.DataFrame({"num": [value]}, dtype=float) for value in values)
+            self.closed = False
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return next(self.chunks)
+
+        def close(self):
+            self.closed = True
+
+    def read_sas(*args, **kwargs):
+        reader = Reader()
+        readers.append(reader)
+        return reader
+
+    monkeypatch.setattr(formatter_module.pd, "read_sas", read_sas)
+    extractor = formatter_module.SASFormatExtractor(io.BytesIO(b"source"), None, {
+        "sas_format": sas_format, "detect_integers": True,
+    })
+    assert extractor.read_schema() == [{"name": "num", "type": expected}]
+    rows = list(iter(extractor.read_row, None))
+    assert len(rows) == len(values)
+    for row, value in zip(rows, values):
+        assert row["num"] == value
+        if value is not None:
+            if expected == 'BOOLEAN':
+                assert type(row["num"]) is bool
+                assert row["num"] is bool(value)
+            elif expected in ("INT", "BIGINT"):
+                assert type(row["num"]) is int
+            else:
+                assert isinstance(row["num"], float)
+    assert len(readers) == 2
+    assert all(reader.closed for reader in readers)
+    assert extractor._integer_source.closed
+
+
+@pytest.mark.parametrize("detect", [None, False, True])
+@pytest.mark.parametrize("original", [False, True])
+@pytest.mark.parametrize("dump", [False, True])
+@pytest.mark.parametrize("filename,sas_format", [("airline.sas7bdat", "sas7bdat"), ("mixed.xpt", "xport")])
+def test_second_read_only_when_enabled(formatter_module, monkeypatch, detect, original, dump, filename, sas_format):
+    read_sas = formatter_module.pd.read_sas
+    calls = []
+    temporary_file = formatter_module.tempfile.TemporaryFile
+    copies = []
+
+    def tracked_read(*args, **kwargs):
+        calls.append(args[0])
+        return read_sas(*args, **kwargs)
+
+    def tracked_copy(*args, **kwargs):
+        result = temporary_file(*args, **kwargs)
+        copies.append(result)
+        return result
+
+    monkeypatch.setattr(formatter_module.pd, "read_sas", tracked_read)
+    monkeypatch.setattr(formatter_module.tempfile, "TemporaryFile", tracked_copy)
+    config = {"sas_format": sas_format, "use_original_schema": original, "dump_to_file": dump, "chunksize": 2}
+    if detect is not None:
+        config["detect_integers"] = detect
+    extract(formatter_module, filename, config)
+    assert len(calls) == (2 if detect else 1)
+    assert len(copies) == (1 if detect else 0)
+    assert all(copy.closed for copy in copies)
+
+
+def test_integer_detection_cleans_up_on_error(formatter_module, monkeypatch):
+    sources = []
+
+    def read_sas(source, **kwargs):
+        sources.append(source)
+        raise ValueError("Invalid SAS file")
+
+    monkeypatch.setattr(formatter_module.pd, "read_sas", read_sas)
+    with pytest.raises(ValueError, match="Invalid SAS file"):
+        formatter_module.SASFormatExtractor(io.BytesIO(b"invalid"), None, {"detect_integers": True})
+    assert sources[0].closed
+
+
+def test_integer_option_is_disabled_by_default():
+    descriptor = json.loads((ROOT / "python-formats/sas/format.json").read_text())
+    option = next(param for param in descriptor["params"] if param["name"] == "detect_integers")
+    assert option["type"] == "BOOLEAN"
+    assert option["defaultValue"] is False
+
+
+@pytest.mark.parametrize("dump", [False, True])
+@pytest.mark.parametrize("schema", [None, {"columns": []}])
+def test_boolean_xport_values(formatter_module, tmp_path, dump, schema):
+    contents = (RESOURCES / "mixed.xpt").read_bytes()
+    # Replace NUMBER values 1.5 and -2 with IBM float 1, preserving DATETIME.
+    for original, replacement in [
+        ("4118000000000000", "4110000000000000"),
+        ("c120000000000000", "4110000000000000"),
+    ]:
+        assert bytes.fromhex(original) in contents
+        contents = contents.replace(bytes.fromhex(original), bytes.fromhex(replacement), 1)
+    path = tmp_path / "booleans.xpt"
+    path.write_bytes(contents)
+    detected, rows = extract(formatter_module, path, {
+        "sas_format": "xport", "detect_integers": True, "chunksize": 1, "dump_to_file": dump,
+    }, schema)
+    assert detected == [
+        {"name": "NUMBER", "type": "BOOLEAN"},
+        {"name": "TEXT", "type": "STRING"},
+        {"name": "DATE", "type": "DATEONLY"},
+        {"name": "DATETIME", "type": "DATETIMENOTZ"},
+    ]
+    assert rows[0]["NUMBER"] is True
+    assert rows[1]["NUMBER"] is True
+    assert rows[2]["NUMBER"] is None
+    assert rows[0]["TEXT"] == "caf\u00e9"
+    assert rows[1]["DATE"] == "2020-01-01"
+    assert rows[1]["DATETIME"] == "1960-01-01 00:00:01.500000"
+    json.dumps(rows, allow_nan=False)

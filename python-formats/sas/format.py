@@ -1,10 +1,12 @@
 import os
 import time
+import tempfile
 from collections import OrderedDict
 import io
 from datetime import datetime, timedelta
 from numbers import Real
 import pandas as pd
+import numpy as np
 from pandas.io.sas import sas_constants
 
 from dataiku.customformat import Formatter, FormatExtractor
@@ -89,11 +91,36 @@ class SASFormatExtractor(FormatExtractor):
         self.sas_format = sas_format
         self.hasSchema = schema != None
         self.encoding = encoding
-        self.use_original_schema = config.get("use_original_schema", False)
+        self.detect_integers = config.get("detect_integers", False)
+        self.use_original_schema = config.get("use_original_schema", False) or self.detect_integers
         self.original_schema = None
         self.date_units = {}
+        self.integer_columns = set()
+        self.boolean_columns = set()
+        self._integer_source = None
 
-        if sas_format.lower() == 'xport' and not dump_to_file:
+        if self.detect_integers:
+            # The input may only support forward reads. Keep a disk-backed copy
+            # for the metadata/value scan and the subsequent row extraction.
+            self._integer_source = tempfile.TemporaryFile(mode='w+b')
+            try:
+                for data in iter((lambda: stream.read(500000)), b''):
+                    self._integer_source.write(data)
+                self._integer_source.seek(0)
+                self.iterator = pd.read_sas(self._integer_source, format=sas_format,
+                                            iterator=True, encoding=encoding, chunksize=chunksize)
+                try:
+                    self.original_schema = self.get_original_schema()
+                    self.infer_integer_schema()
+                finally:
+                    self.iterator.close()
+                self._integer_source.seek(0)
+                self.iterator = pd.read_sas(self._integer_source, format=sas_format,
+                                            iterator=True, encoding=encoding, chunksize=chunksize)
+            except Exception:
+                self._integer_source.close()
+                raise
+        elif sas_format.lower() == 'xport' and not dump_to_file:
             buffer = io.BytesIO()
             for data in iter((lambda: stream.read(500000)), b''):
                 buffer.write(data)
@@ -127,10 +154,43 @@ class SASFormatExtractor(FormatExtractor):
                                         encoding=encoding,
                                         chunksize=chunksize)
 
-        if self.use_original_schema:
+        if self.use_original_schema and self.original_schema is None:
             self.original_schema = self.get_original_schema()
 
         self.get_chunk()
+
+    def infer_integer_schema(self):
+        """Inspect every chunk before committing to a numeric column type."""
+        types = {c['name']: None for c in self.original_schema if c['type'] == 'DOUBLE'}
+        for frame in self.iterator:
+            for name, current_type in types.items():
+                if current_type == 'DOUBLE':
+                    continue
+                values = frame[name].dropna()
+                if values.empty:
+                    continue
+                if not np.isfinite(values).all() or not (values % 1 == 0).all():
+                    types[name] = 'DOUBLE'
+                    continue
+                # Convert extrema to Python ints before comparing: float64
+                # comparisons can round the signed int64 upper bound to 2**63.
+                minimum, maximum = int(values.min()), int(values.max())
+                if minimum < -(2**63) or maximum >= 2**63:
+                    types[name] = 'DOUBLE'
+                elif minimum < -(2**31) or maximum >= 2**31 or current_type == 'BIGINT':
+                    types[name] = 'BIGINT'
+                elif minimum >= 0 and maximum <= 1 and current_type in (None, 'BOOLEAN'):
+                    types[name] = 'BOOLEAN'
+                else:
+                    types[name] = 'INT'
+        for column in self.original_schema:
+            inferred = types.get(column['name'])
+            if inferred in ('INT', 'BIGINT'):
+                column['type'] = inferred
+                self.integer_columns.add(column['name'])
+            elif inferred == 'BOOLEAN':
+                column['type'] = inferred
+                self.boolean_columns.add(column['name'])
 
     def get_original_schema(self):
         """Map SAS metadata to DSS types, independently of the sampled values."""
@@ -173,10 +233,14 @@ class SASFormatExtractor(FormatExtractor):
         return schema
 
     def convert_original_row(self, row):
-        # Normalize missing values and dates
+        # Normalize missing values, inferred booleans/integers and dates.
         for name, value in row.items():
             if pd.isna(value):
                 row[name] = None
+            elif name in self.boolean_columns:
+                row[name] = bool(value)
+            elif name in self.integer_columns:
+                row[name] = int(value)
             elif name in self.date_units:
                 try:
                     # Pandas converts SAS7BDAT dates, but leaves XPORT dates numeric.
@@ -201,6 +265,9 @@ class SASFormatExtractor(FormatExtractor):
         except StopIteration:
             if not self.use_original_schema:
                 raise
+            if self._integer_source is not None:
+                self.iterator.close()
+                self._integer_source.close()
             self.chunk = []
             self.chunk_nb = 0
             return
