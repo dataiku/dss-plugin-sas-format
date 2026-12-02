@@ -6,10 +6,11 @@ import io
 from datetime import datetime, timedelta
 from numbers import Real
 import pandas as pd
+import numpy as np
+from pandas.io.sas import sas_constants
 
 from dataiku.customformat import Formatter, FormatExtractor
 from dataiku.base.utils import TmpFolder
-from sas_schema import get_sas_metadata_schema, infer_numeric_types
 
 class SASFormatter(Formatter):
     def __init__(self, config, plugin_config):
@@ -97,13 +98,6 @@ class SASFormatExtractor(FormatExtractor):
         self.integer_columns = set()
         self.boolean_columns = set()
         self._integer_source = None
-        self.schema_numeric_types = {}
-        if schema is not None and sas_format.lower() == 'sas7bdat' and self.use_original_schema and not self.detect_integers:
-            self.schema_numeric_types = {
-                column['name']: column['type'].upper()
-                for column in schema.get('columns', [])
-                if column['type'].upper() in ('BOOLEAN', 'INT', 'BIGINT')
-            }
 
         if self.detect_integers:
             # The input may only support forward reads. Keep a disk-backed copy
@@ -162,17 +156,33 @@ class SASFormatExtractor(FormatExtractor):
 
         if self.use_original_schema and self.original_schema is None:
             self.original_schema = self.get_original_schema()
-            self.schema_numeric_types = {
-                column['name']: self.schema_numeric_types[column['name']]
-                for column in self.original_schema
-                if column['type'] == 'DOUBLE' and column['name'] in self.schema_numeric_types
-            }
 
         self.get_chunk()
 
     def infer_integer_schema(self):
         """Inspect every chunk before committing to a numeric column type."""
-        types, _ = infer_numeric_types(self.iterator, self.original_schema)
+        types = {c['name']: None for c in self.original_schema if c['type'] == 'DOUBLE'}
+        for frame in self.iterator:
+            for name, current_type in types.items():
+                if current_type == 'DOUBLE':
+                    continue
+                values = frame[name].dropna()
+                if values.empty:
+                    continue
+                if not np.isfinite(values).all() or not (values % 1 == 0).all():
+                    types[name] = 'DOUBLE'
+                    continue
+                # Convert extrema to Python ints before comparing: float64
+                # comparisons can round the signed int64 upper bound to 2**63.
+                minimum, maximum = int(values.min()), int(values.max())
+                if minimum < -(2**63) or maximum >= 2**63:
+                    types[name] = 'DOUBLE'
+                elif minimum < -(2**31) or maximum >= 2**31 or current_type == 'BIGINT':
+                    types[name] = 'BIGINT'
+                elif minimum >= 0 and maximum <= 1 and current_type in (None, 'BOOLEAN'):
+                    types[name] = 'BOOLEAN'
+                else:
+                    types[name] = 'INT'
         for column in self.original_schema:
             inferred = types.get(column['name'])
             if inferred in ('INT', 'BIGINT'):
@@ -184,7 +194,42 @@ class SASFormatExtractor(FormatExtractor):
 
     def get_original_schema(self):
         """Map SAS metadata to DSS types, independently of the sampled values."""
-        schema, self.date_units = get_sas_metadata_schema(self.iterator, self.sas_format, self.encoding)
+        schema = []
+        if self.sas_format.lower() == 'xport':
+            columns = self.iterator.fields
+        else:
+            columns = self.iterator.columns
+
+        for column in columns:
+            if self.sas_format.lower() == 'xport':
+                if isinstance(column, dict):
+                    name = column['name']
+                    numeric_type = column['ntype']
+                    sas_format = column.get('nform', '')
+                else:
+                    name = column.name
+                    numeric_type = column.ntype
+                    sas_format = getattr(column, 'nform', '')
+                numeric = numeric_type in (1, 'numeric', b'numeric')
+            else:
+                name = column.name
+                numeric = column.ctype in ('d', b'd')
+                sas_format = column.format
+
+            if isinstance(name, bytes):
+                name = name.decode(self.encoding)
+            if isinstance(sas_format, bytes):
+                sas_format = sas_format.decode(self.encoding)
+
+            column_type = "DOUBLE" if numeric else "STRING"
+            if numeric:
+                if sas_format in sas_constants.sas_date_formats:
+                    self.date_units[name] = 'days'
+                    column_type = "DATEONLY"
+                elif sas_format in sas_constants.sas_datetime_formats:
+                    self.date_units[name] = 'seconds'
+                    column_type = "DATETIMENOTZ"
+            schema.append({"name": name, "type": column_type})
         return schema
 
     def convert_original_row(self, row):
@@ -196,14 +241,6 @@ class SASFormatExtractor(FormatExtractor):
                 row[name] = bool(value)
             elif name in self.integer_columns:
                 row[name] = int(value)
-            elif name in self.schema_numeric_types:
-                column_type = self.schema_numeric_types[name]
-                if column_type == 'BOOLEAN' and value in (0, 1):
-                    row[name] = bool(value)
-                elif column_type in ('INT', 'BIGINT') and isinstance(value, Real):
-                    bits = 32 if column_type == 'INT' else 64
-                    if -(2**(bits - 1)) <= value < 2**(bits - 1) and value % 1 == 0:
-                        row[name] = int(value)
             elif name in self.date_units:
                 try:
                     # Pandas converts SAS7BDAT dates, but leaves XPORT dates numeric.

@@ -49,16 +49,6 @@ while keeping memory usage bounded by the chunk size. **Dump to file** does not
 add another copy when integer detection is enabled. Re-run DSS schema detection
 after enabling the option on an existing dataset.
 
-## Infer the schema without scanning during preview
-
-For a **SAS using Pandas** dataset that selects a single uncompressed
-`.sas7bdat` file from a managed folder, run **Infer full SAS schema** from
-the dataset actions or the project's Macros page. The first run displays the
-inferred schema. Run it again with **Apply the schema to the dataset** selected
-to save the types, enable **Use original SAS schema**, and turn off
-**Detect integer and boolean columns** for subsequent reads. The macro uses the
-dataset's configured encoding and chunk size.
-
 ## License
 
 This library is distributed under the Apache License version 2.0
