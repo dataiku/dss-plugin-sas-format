@@ -6,6 +6,7 @@ import struct
 import sys
 import tempfile
 from collections import OrderedDict
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -348,6 +349,63 @@ def test_second_read_only_when_enabled(formatter_module, monkeypatch, detect, or
     assert len(calls) == (2 if detect else 1)
     assert len(copies) == (1 if detect else 0)
     assert all(copy.closed for copy in copies)
+
+
+def test_full_schema_macro_proposes_then_applies_without_scanning_on_read(formatter_module, monkeypatch):
+    source = RESOURCES / "airline.sas7bdat"
+    raw = {
+        "type": "FilesInFolder",
+        "params": {"folderSmartId": "folder"},
+        "formatType": "format_sas-format_sas",
+        "formatParams": {"config": {"chunksize": 2, "detect_integers": True}},
+        "schema": {"columns": []},
+    }
+    state = {"settings": raw, "opens": 0}
+
+    def get_settings():
+        snapshot = deepcopy(state["settings"])
+        return SimpleNamespace(get_raw=lambda: snapshot, save=lambda: state.update(settings=snapshot))
+
+    def open_file(path):
+        assert path == "/airline.sas7bdat"
+        state["opens"] += 1
+        return source.open("rb")
+
+    project = SimpleNamespace(get_dataset=lambda name: SimpleNamespace(get_settings=get_settings))
+    dataiku = sys.modules["dataiku"]
+    dataiku.api_client = lambda: SimpleNamespace(get_project=lambda key: project)
+    dataiku.Dataset = lambda name, project_key: SimpleNamespace(
+        get_files_info=lambda: {"globalPaths": [{"path": "/airline.sas7bdat"}]},
+    )
+    dataiku.Folder = lambda name, project_key: SimpleNamespace(get_download_stream=open_file)
+    runnables = ModuleType("dataiku.runnables")
+    runnables.Runnable = object
+    monkeypatch.setitem(sys.modules, "dataiku.runnables", runnables)
+    spec = importlib.util.spec_from_file_location(
+        "infer_sas_schema", ROOT / "python-runnables/infer-sas-schema/runnable.py",
+    )
+    macro = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(macro)
+
+    result = macro.InferSasSchema("SAS", {"dataset": "airline"}, {}).run(None)
+    assert "Proposed schema." in result and "Scanned 32 rows" in result
+    assert state["settings"] is raw
+
+    result = macro.InferSasSchema("SAS", {"dataset": "airline", "apply_schema": True}, {}).run(None)
+    assert "Schema applied." in result
+    assert state["opens"] == 2
+    saved = state["settings"]
+    schema = saved["schema"]
+    assert schema["userModified"] is True
+    assert [column["type"] for column in schema["columns"]] == ["int"] + ["double"] * 5
+    config = saved["formatParams"]["config"]
+    assert config == {"chunksize": 2, "detect_integers": False, "use_original_schema": True}
+    with source.open("rb") as stream:
+        reader = formatter_module.SASFormatExtractor(stream, schema, config)
+        first_row = reader.read_row()
+        assert type(first_row[schema["columns"][0]["name"]]) is int
+        assert reader._integer_source is None
+        reader.iterator.close()
 
 
 def test_integer_detection_cleans_up_on_error(formatter_module, monkeypatch):

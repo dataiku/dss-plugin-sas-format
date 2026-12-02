@@ -1,0 +1,30 @@
+{
+    "meta": {
+        "label": "Infer full SAS schema",
+        "description": "Scan a single SAS7BDAT file in a managed folder to infer the dataset schema.",
+        "icon": "icon-table"
+    },
+    "impersonate": true,
+    "params": [
+        {
+            "name": "dataset",
+            "label": "SAS dataset",
+            "type": "DATASET",
+            "mandatory": true,
+            "canSelectForeign": false
+        },
+        {
+            "name": "apply_schema",
+            "label": "Apply the schema to the dataset",
+            "type": "BOOLEAN",
+            "defaultValue": false,
+            "description": "Leave off to review the inferred types. Enable to update the dataset schema and turn off integer detection during reads."
+        }
+    ],
+    "permissions": [],
+    "resultType": "HTML",
+    "macroRoles": [
+        {"type": "DATASET", "targetParamsKey": "dataset"},
+        {"type": "PROJECT_MACROS"}
+    ]
+}
