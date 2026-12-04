@@ -14,6 +14,7 @@ from dataiku.base.utils import TmpFolder
 
 logger = logging.getLogger("sas-format")
 INTEGER_BITS = {'INT': 32, 'BIGINT': 64}
+DSS_TEMPORAL_TYPES = {'DATE', 'DATETIMETZ', 'DATETIMENOTZ', 'DATEONLY'}
 
 
 class SASFormatter(Formatter):
@@ -155,10 +156,14 @@ class SASFormatExtractor(FormatExtractor):
                                         chunksize=chunksize)
 
         if self.use_original_schema:
-            self.original_schema = self.get_original_schema()
-        if infer_numeric and schema is not None:
-            self.apply_numeric_types({column['name']: column['type'].upper() for column in schema['columns']})
-            logger.info("SASFormatExtractor: using numeric types from the DSS schema")
+            schema_types = (
+                {column['name']: column['type'].upper() for column in schema['columns']}
+                if schema is not None else {}
+            )
+            self.original_schema = self.get_original_schema(schema_types)
+            if infer_numeric and schema is not None:
+                self.apply_numeric_types(schema_types)
+                logger.info("SASFormatExtractor: using numeric types from the DSS schema")
 
         self.get_chunk(infer_schema=infer_numeric and schema is None)
         logger.info("SASFormatExtractor: ready after %.3f s, first chunk has %d rows",
@@ -195,8 +200,8 @@ class SASFormatExtractor(FormatExtractor):
                 column['type'] = column_type
                 self.numeric_types[name] = column_type
 
-    def get_original_schema(self):
-        """Map SAS metadata to DSS types, independently of the sampled values."""
+    def get_original_schema(self, schema_types):
+        """Map SAS metadata to DSS types and respect non-temporal XPORT overrides."""
         logger.info("get_original_schema: reading column types from SAS metadata")
         schema = []
         is_xport = self.sas_format.lower() == 'xport'
@@ -224,7 +229,9 @@ class SASFormatExtractor(FormatExtractor):
                 sas_format = sas_format.decode(self.encoding)
 
             column_type = "DOUBLE" if numeric else "STRING"
-            if numeric:
+            dss_type = schema_types.get(name)
+            # XPORT values are still numeric and can be kept for a saved non-temporal type.
+            if numeric and (not is_xport or dss_type is None or dss_type in DSS_TEMPORAL_TYPES):
                 if sas_format in sas_constants.sas_date_formats:
                     self.date_units[name] = 'days'
                     column_type = "DATEONLY"

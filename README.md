@@ -24,7 +24,9 @@ Review and edit column types in the DSS **Schema** tab. With detection enabled,
 a schema supplied by DSS takes precedence for numeric columns. Use `bigint`
 for integers outside the signed 32-bit range and `double` for fractional values.
 The formatter preserves values that do not fit the selected type so DSS can
-validate them. Missing values stay null.
+validate them. Missing values stay null. For XPORT, a SAS date or datetime
+column keeps its underlying numeric values when the DSS schema gives it a
+non-temporal type, such as `double` or `string`.
 
 The option is disabled by default. For an existing dataset, select the new
 option explicitly in its format settings. Previously saved settings are

@@ -128,6 +128,26 @@ def test_original_xport_schema_and_values(formatter_module, dump, schema):
 
 
 @pytest.mark.parametrize("dump", [False, True])
+@pytest.mark.parametrize("date_type,expected_type", [("double", float), ("int", int)])
+def test_xport_temporal_formats_respect_saved_non_temporal_types(formatter_module, dump, date_type, expected_type):
+    schema = {"columns": [
+        {"name": "DATE", "type": date_type},
+        {"name": "DATETIME", "type": "string"},
+    ]}
+    _, rows = extract(formatter_module, "mixed.xpt", {
+        "sas_format": "xport", "use_original_schema_and_infer_numeric": True,
+        "chunksize": 1, "dump_to_file": dump,
+    }, schema)
+
+    assert rows[1]["DATE"] == 21915
+    assert type(rows[1]["DATE"]) is expected_type
+    # DSS writes the raw number as text for the STRING column.
+    assert rows[1]["DATETIME"] == 1.5
+    assert rows[2]["DATE"] is None
+    assert rows[2]["DATETIME"] is None
+
+
+@pytest.mark.parametrize("dump", [False, True])
 @pytest.mark.parametrize("with_schema", [False, True])
 def test_xport_uses_pandas_column_names_with_latin1_values(formatter_module, tmp_path, dump, with_schema):
     contents = (RESOURCES / "mixed.xpt").read_bytes()
