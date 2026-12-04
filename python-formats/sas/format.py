@@ -199,29 +199,27 @@ class SASFormatExtractor(FormatExtractor):
         """Map SAS metadata to DSS types, independently of the sampled values."""
         logger.info("get_original_schema: reading column types from SAS metadata")
         schema = []
-        if self.sas_format.lower() == 'xport':
-            columns = self.iterator.fields
-        else:
-            columns = self.iterator.columns
+        is_xport = self.sas_format.lower() == 'xport'
+        columns = self.iterator.fields if is_xport else self.iterator.columns
 
-        for column in columns:
-            if self.sas_format.lower() == 'xport':
+        for index, column in enumerate(columns):
+            if is_xport:
+                # Pandas uses these decoded names as the DataFrame column keys.
+                name = self.iterator.columns[index]
                 if isinstance(column, dict):
-                    name = column['name']
                     numeric_type = column['ntype']
                     sas_format = column.get('nform', '')
                 else:
-                    name = column.name
                     numeric_type = column.ntype
                     sas_format = getattr(column, 'nform', '')
                 numeric = numeric_type in (1, 'numeric', b'numeric')
             else:
                 name = column.name
+                if isinstance(name, bytes):
+                    name = name.decode(self.encoding)
                 numeric = column.ctype in ('d', b'd')
                 sas_format = column.format
 
-            if isinstance(name, bytes):
-                name = name.decode(self.encoding)
             if isinstance(sas_format, bytes):
                 sas_format = sas_format.decode(self.encoding)
 

@@ -128,6 +128,37 @@ def test_original_xport_schema_and_values(formatter_module, dump, schema):
 
 
 @pytest.mark.parametrize("dump", [False, True])
+@pytest.mark.parametrize("with_schema", [False, True])
+def test_xport_uses_pandas_column_names_with_latin1_values(formatter_module, tmp_path, dump, with_schema):
+    contents = (RESOURCES / "mixed.xpt").read_bytes()
+    # XPORT field names are eight bytes wide. The text values remain Latin-1.
+    for original, replacement in [(b"NUMBER  ", "ÉNUM"), (b"DATE    ", "ÉDATE")]:
+        assert original in contents
+        contents = contents.replace(original, replacement.encode("utf-8").ljust(8), 1)
+    # Make the first NUMBER value integral so conversion to int is observable.
+    contents = contents.replace(bytes.fromhex("4118000000000000"), bytes.fromhex("4120000000000000"), 1)
+    path = tmp_path / "accented-columns.xpt"
+    path.write_bytes(contents)
+
+    schema = {"columns": [{"name": "ÉNUM", "type": "int"}]} if with_schema else None
+    detected, rows = extract(formatter_module, path, {
+        "sas_format": "xport", "encoding": "latin_1",
+        "use_original_schema_and_infer_numeric": True, "chunksize": 1, "dump_to_file": dump,
+    }, schema)
+
+    assert detected == [
+        {"name": "ÉNUM", "type": "INT"},
+        {"name": "TEXT", "type": "STRING"},
+        {"name": "ÉDATE", "type": "DATEONLY"},
+        {"name": "DATETIME", "type": "DATETIMENOTZ"},
+    ]
+    assert [row["ÉNUM"] for row in rows] == [2, -2, None]
+    assert type(rows[0]["ÉNUM"]) is int
+    assert rows[0]["TEXT"] == "café"
+    assert [row["ÉDATE"] for row in rows] == ["1960-01-01", "2020-01-01", None]
+
+
+@pytest.mark.parametrize("dump", [False, True])
 @pytest.mark.parametrize("schema", [None, {"columns": [{"name": "DATE", "type": "date"}]}])
 @pytest.mark.parametrize("sas_format", ["sas7bdat", "xport"])
 def test_original_out_of_range_dates(formatter_module, tmp_path, dump, schema, sas_format):
@@ -269,7 +300,7 @@ def test_integer_detection_first_chunk_bounds(formatter_module, monkeypatch, sas
     readers = []
 
     class Reader:
-        columns = [SimpleNamespace(name="num", ctype=b"d", format="")]
+        columns = ["num"] if sas_format == "xport" else [SimpleNamespace(name="num", ctype=b"d", format="")]
         fields = [{"name": b"num", "ntype": 1}]
 
         def __init__(self):
