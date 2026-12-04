@@ -10,18 +10,11 @@
     
     "params": [
         {
-            "name": "detect_integers",
-            "label": "Detect integer and boolean columns",
+            "name": "use_original_schema_and_infer_numeric",
+            "label": "Use original SAS schema and infer numeric types",
             "type": "BOOLEAN",
             "defaultValue": false,
-            "description": "Scan the entire file before reading rows to detect boolean (only 0/1 values), int (32-bit) and bigint (64-bit) columns. Other numeric columns remain doubles. Includes original SAS schema handling for strings and dates. Uses a temporary disk copy and two reads; disabled by default."
-        },
-        {
-            "name": "use_original_schema",
-            "label": "Use original SAS schema",
-            "type": "BOOLEAN",
-            "defaultValue": false,
-            "description": "Use the file metadata to import numeric columns as doubles, character columns as strings, SAS dates as date only, and SAS datetimes as datetime no zone. Date formats must be recognized by Pandas. Disabled by default to preserve existing imports."
+            "description": "Preserve SAS strings and recognized date and datetime types. Suggest boolean, int, bigint, and double types from the first chunk when DSS does not supply a schema. Later rows can contain different values. Saved DSS numeric types take precedence when supplied."
         },
         {
             "name": "chunksize",

@@ -1,6 +1,6 @@
+import logging
 import os
 import time
-import tempfile
 from collections import OrderedDict
 import io
 from datetime import datetime, timedelta
@@ -12,14 +12,21 @@ from pandas.io.sas import sas_constants
 from dataiku.customformat import Formatter, FormatExtractor
 from dataiku.base.utils import TmpFolder
 
+logger = logging.getLogger("sas-format")
+INTEGER_BITS = {'INT': 32, 'BIGINT': 64}
+
+
 class SASFormatter(Formatter):
     def __init__(self, config, plugin_config):
         Formatter.__init__(self, config, plugin_config)
+        # The DSS custom format worker does not configure Python logging.
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     def get_output_formatter(self, stream, schema):
         raise NotImplementedError
 
     def get_format_extractor(self, stream, schema=None):
+        logger.info("get_format_extractor: called with schema_provided=%s", schema is not None)
         return SASFormatExtractor(stream, schema, self.config)
 
  
@@ -44,7 +51,7 @@ class ForwardSeekStream2(io.RawIOBase):
             if already_read == 0:
                 n = self.readinto(b)
             else:
-                    n = self.readinto(b[already_read:])
+                n = self.readinto(memoryview(b)[already_read:])
             #print("FSS: Now n=%s" % n)
             if n is None:
                 return None
@@ -91,36 +98,27 @@ class SASFormatExtractor(FormatExtractor):
         self.sas_format = sas_format
         self.hasSchema = schema != None
         self.encoding = encoding
-        self.detect_integers = config.get("detect_integers", False)
-        self.use_original_schema = config.get("use_original_schema", False) or self.detect_integers
+        combined_option = config.get("use_original_schema_and_infer_numeric")
+        # Older dataset settings keep their behavior until the new option is set.
+        if combined_option is None:
+            infer_numeric = config.get("detect_integers", False)
+            self.use_original_schema = config.get("use_original_schema", False) or infer_numeric
+        else:
+            self.use_original_schema = infer_numeric = combined_option
         self.original_schema = None
         self.date_units = {}
-        self.integer_columns = set()
-        self.boolean_columns = set()
-        self._integer_source = None
+        self.numeric_types = {}
+        self._started_at = time.monotonic()
+        self._first_row_returned = False
 
-        if self.detect_integers:
-            # The input may only support forward reads. Keep a disk-backed copy
-            # for the metadata/value scan and the subsequent row extraction.
-            self._integer_source = tempfile.TemporaryFile(mode='w+b')
-            try:
-                for data in iter((lambda: stream.read(500000)), b''):
-                    self._integer_source.write(data)
-                self._integer_source.seek(0)
-                self.iterator = pd.read_sas(self._integer_source, format=sas_format,
-                                            iterator=True, encoding=encoding, chunksize=chunksize)
-                try:
-                    self.original_schema = self.get_original_schema()
-                    self.infer_integer_schema()
-                finally:
-                    self.iterator.close()
-                self._integer_source.seek(0)
-                self.iterator = pd.read_sas(self._integer_source, format=sas_format,
-                                            iterator=True, encoding=encoding, chunksize=chunksize)
-            except Exception:
-                self._integer_source.close()
-                raise
-        elif sas_format.lower() == 'xport' and not dump_to_file:
+        logger.info(
+            "SASFormatExtractor: opening format=%s chunksize=%d infer_numeric=%s "
+            "use_original_schema=%s dump_to_file=%s",
+            sas_format, chunksize, infer_numeric, self.use_original_schema, dump_to_file,
+        )
+
+        if sas_format.lower() == 'xport' and not dump_to_file:
+            logger.info("SASFormatExtractor: buffering XPORT input in memory")
             buffer = io.BytesIO()
             for data in iter((lambda: stream.read(500000)), b''):
                 buffer.write(data)
@@ -132,6 +130,7 @@ class SASFormatExtractor(FormatExtractor):
                                         encoding=encoding,
                                         chunksize=chunksize)
         elif dump_to_file:
+            logger.info("SASFormatExtractor: copying input to disk for dump_to_file")
             dirname, _ = os.path.split(os.path.abspath(__file__))
             with TmpFolder(dirname) as tmp_folder_path:
                 extension = 'xpt' if sas_format.lower() == 'xport' else 'sas7bdat'
@@ -146,6 +145,7 @@ class SASFormatExtractor(FormatExtractor):
                                             encoding=encoding,
                                             chunksize=chunksize)
         else:
+            logger.info("SASFormatExtractor: opening forward-only input stream")
             read_from = ForwardSeekStream2(stream)
             
             self.iterator = pd.read_sas(read_from,
@@ -154,46 +154,50 @@ class SASFormatExtractor(FormatExtractor):
                                         encoding=encoding,
                                         chunksize=chunksize)
 
-        if self.use_original_schema and self.original_schema is None:
+        if self.use_original_schema:
             self.original_schema = self.get_original_schema()
+        if infer_numeric and schema is not None:
+            self.apply_numeric_types({column['name']: column['type'].upper() for column in schema['columns']})
+            logger.info("SASFormatExtractor: using numeric types from the DSS schema")
 
-        self.get_chunk()
+        self.get_chunk(infer_schema=infer_numeric and schema is None)
+        logger.info("SASFormatExtractor: ready after %.3f s, first chunk has %d rows",
+                    time.monotonic() - self._started_at, len(self.chunk))
 
-    def infer_integer_schema(self):
-        """Inspect every chunk before committing to a numeric column type."""
-        types = {c['name']: None for c in self.original_schema if c['type'] == 'DOUBLE'}
-        for frame in self.iterator:
-            for name, current_type in types.items():
-                if current_type == 'DOUBLE':
-                    continue
-                values = frame[name].dropna()
-                if values.empty:
-                    continue
-                if not np.isfinite(values).all() or not (values % 1 == 0).all():
-                    types[name] = 'DOUBLE'
-                    continue
-                # Convert extrema to Python ints before comparing: float64
-                # comparisons can round the signed int64 upper bound to 2**63.
-                minimum, maximum = int(values.min()), int(values.max())
-                if minimum < -(2**63) or maximum >= 2**63:
-                    types[name] = 'DOUBLE'
-                elif minimum < -(2**31) or maximum >= 2**31 or current_type == 'BIGINT':
-                    types[name] = 'BIGINT'
-                elif minimum >= 0 and maximum <= 1 and current_type in (None, 'BOOLEAN'):
-                    types[name] = 'BOOLEAN'
-                else:
-                    types[name] = 'INT'
+    def infer_integer_schema(self, frame):
+        """Propose numeric types using only the first chunk."""
+        types = {}
         for column in self.original_schema:
-            inferred = types.get(column['name'])
-            if inferred in ('INT', 'BIGINT'):
-                column['type'] = inferred
-                self.integer_columns.add(column['name'])
-            elif inferred == 'BOOLEAN':
-                column['type'] = inferred
-                self.boolean_columns.add(column['name'])
+            if column['type'] != 'DOUBLE':
+                continue
+            name = column['name']
+            values = frame[name].dropna()
+            if values.empty or not np.isfinite(values).all() or not (values % 1 == 0).all():
+                continue
+            # Use Python ints for exact comparisons at the signed int64 boundary.
+            minimum, maximum = int(values.min()), int(values.max())
+            if minimum < -(2**63) or maximum >= 2**63:
+                continue
+            if minimum < -(2**31) or maximum >= 2**31:
+                types[name] = 'BIGINT'
+            elif minimum >= 0 and maximum <= 1:
+                types[name] = 'BOOLEAN'
+            else:
+                types[name] = 'INT'
+        self.apply_numeric_types(types)
+        logger.info("infer_integer_schema: sampled %d rows from the first chunk", len(frame))
+
+    def apply_numeric_types(self, types):
+        for column in self.original_schema:
+            name = column['name']
+            column_type = types.get(name)
+            if column['type'] == 'DOUBLE' and (column_type == 'BOOLEAN' or column_type in INTEGER_BITS):
+                column['type'] = column_type
+                self.numeric_types[name] = column_type
 
     def get_original_schema(self):
         """Map SAS metadata to DSS types, independently of the sampled values."""
+        logger.info("get_original_schema: reading column types from SAS metadata")
         schema = []
         if self.sas_format.lower() == 'xport':
             columns = self.iterator.fields
@@ -237,10 +241,16 @@ class SASFormatExtractor(FormatExtractor):
         for name, value in row.items():
             if pd.isna(value):
                 row[name] = None
-            elif name in self.boolean_columns:
-                row[name] = bool(value)
-            elif name in self.integer_columns:
-                row[name] = int(value)
+            elif name in self.numeric_types and isinstance(value, Real):
+                column_type = self.numeric_types[name]
+                # Preserve values that don't fit, including values outside the sample.
+                if column_type == 'BOOLEAN':
+                    if value in (0, 1):
+                        row[name] = bool(value)
+                else:
+                    limit = 2 ** (INTEGER_BITS[column_type] - 1)
+                    if -limit <= value < limit and value % 1 == 0:
+                        row[name] = int(value)
             elif name in self.date_units:
                 try:
                     # Pandas converts SAS7BDAT dates, but leaves XPORT dates numeric.
@@ -259,18 +269,20 @@ class SASFormatExtractor(FormatExtractor):
                     row[name] = None
         return row
 
-    def get_chunk(self):
+    def get_chunk(self, infer_schema=False):
+        logger.debug("get_chunk: requesting the next pandas chunk")
         try:
             frame = next(self.iterator)
         except StopIteration:
+            logger.info("get_chunk: reached end of input")
             if not self.use_original_schema:
                 raise
-            if self._integer_source is not None:
-                self.iterator.close()
-                self._integer_source.close()
             self.chunk = []
             self.chunk_nb = 0
             return
+
+        if infer_schema:
+            self.infer_integer_schema(frame)
 
         # Fix for previewing when using DSS < 4.1.X
         if self.hasSchema:
@@ -284,6 +296,7 @@ class SASFormatExtractor(FormatExtractor):
         self.chunk_nb = 0
 
     def read_schema(self):
+        logger.info("read_schema: called with use_original_schema=%s", self.use_original_schema)
         if self.use_original_schema:
             return self.original_schema
 
@@ -330,6 +343,10 @@ class SASFormatExtractor(FormatExtractor):
                     return None
 
             self.chunk_nb += 1
+            if not self._first_row_returned:
+                self._first_row_returned = True
+                logger.info("read_row: returning first row after %.3f s from extractor start",
+                            time.monotonic() - self._started_at)
             return self.chunk[self.chunk_nb - 1]
 
         except StopIteration:

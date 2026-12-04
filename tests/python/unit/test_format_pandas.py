@@ -217,24 +217,16 @@ def test_schema_comes_from_metadata_not_sample(formatter_module, monkeypatch, sa
     assert list(iter(extractor.read_row, None)) == ([] if empty else [{"num": None, "text": None, "date": None, "datetime": None}])
 
 
-def test_option_is_disabled_by_default():
-    descriptor = json.loads((ROOT / "python-formats/sas/format.json").read_text())
-    option = next(param for param in descriptor["params"] if param["name"] == "use_original_schema")
-    assert option["type"] == "BOOLEAN"
-    assert option["defaultValue"] is False
-
-
 @pytest.mark.parametrize("filename,sas_format", [
     ("cars.sas7bdat", "sas7bdat"), ("airline.sas7bdat", "sas7bdat"),
     ("mixed.xpt", "xport"), ("datetime.sas7bdat", "sas7bdat"),
     ("highdate.sas7bdat", "sas7bdat"),
 ])
 @pytest.mark.parametrize("dump", [False, True])
-@pytest.mark.parametrize("schema", [None, {"columns": []}])
-def test_integer_detection_real_files(formatter_module, filename, sas_format, dump, schema):
-    config = {"sas_format": sas_format, "chunksize": 1, "dump_to_file": dump}
-    original, original_rows = extract(formatter_module, filename, dict(config, use_original_schema=True), schema)
-    detected, rows = extract(formatter_module, filename, dict(config, detect_integers=True), schema)
+def test_integer_detection_real_files(formatter_module, filename, sas_format, dump):
+    config = {"sas_format": sas_format, "chunksize": 500, "dump_to_file": dump}
+    original, original_rows = extract(formatter_module, filename, dict(config, use_original_schema=True))
+    detected, rows = extract(formatter_module, filename, dict(config, use_original_schema_and_infer_numeric=True))
     expected_types = {
         "cars.sas7bdat": ["DOUBLE", "INT", "DOUBLE", "INT"],
         "airline.sas7bdat": ["INT", "DOUBLE", "DOUBLE", "DOUBLE", "DOUBLE", "DOUBLE"],
@@ -273,7 +265,7 @@ def test_integer_detection_real_files(formatter_module, filename, sas_format, du
     ([float("-inf"), 1.0], "DOUBLE"),
     ([], "DOUBLE"),
 ])
-def test_integer_detection_all_chunks_and_bounds(formatter_module, monkeypatch, sas_format, values, expected):
+def test_integer_detection_first_chunk_bounds(formatter_module, monkeypatch, sas_format, values, expected):
     readers = []
 
     class Reader:
@@ -281,17 +273,13 @@ def test_integer_detection_all_chunks_and_bounds(formatter_module, monkeypatch, 
         fields = [{"name": b"num", "ntype": 1}]
 
         def __init__(self):
-            self.chunks = iter(pd.DataFrame({"num": [value]}, dtype=float) for value in values)
-            self.closed = False
+            self.chunks = iter([pd.DataFrame({"num": values}, dtype=float)] if values else [])
 
         def __iter__(self):
             return self
 
         def __next__(self):
             return next(self.chunks)
-
-        def close(self):
-            self.closed = True
 
     def read_sas(*args, **kwargs):
         reader = Reader()
@@ -300,7 +288,7 @@ def test_integer_detection_all_chunks_and_bounds(formatter_module, monkeypatch, 
 
     monkeypatch.setattr(formatter_module.pd, "read_sas", read_sas)
     extractor = formatter_module.SASFormatExtractor(io.BytesIO(b"source"), None, {
-        "sas_format": sas_format, "detect_integers": True,
+        "sas_format": sas_format, "use_original_schema_and_infer_numeric": True,
     })
     assert extractor.read_schema() == [{"name": "num", "type": expected}]
     rows = list(iter(extractor.read_row, None))
@@ -315,64 +303,112 @@ def test_integer_detection_all_chunks_and_bounds(formatter_module, monkeypatch, 
                 assert type(row["num"]) is int
             else:
                 assert isinstance(row["num"], float)
-    assert len(readers) == 2
-    assert all(reader.closed for reader in readers)
-    assert extractor._integer_source.closed
+    assert len(readers) == 1
 
 
 @pytest.mark.parametrize("detect", [None, False, True])
 @pytest.mark.parametrize("original", [False, True])
 @pytest.mark.parametrize("dump", [False, True])
 @pytest.mark.parametrize("filename,sas_format", [("airline.sas7bdat", "sas7bdat"), ("mixed.xpt", "xport")])
-def test_second_read_only_when_enabled(formatter_module, monkeypatch, detect, original, dump, filename, sas_format):
+def test_single_pandas_reader(formatter_module, monkeypatch, detect, original, dump, filename, sas_format):
     read_sas = formatter_module.pd.read_sas
     calls = []
-    temporary_file = formatter_module.tempfile.TemporaryFile
-    copies = []
 
     def tracked_read(*args, **kwargs):
         calls.append(args[0])
         return read_sas(*args, **kwargs)
 
-    def tracked_copy(*args, **kwargs):
-        result = temporary_file(*args, **kwargs)
-        copies.append(result)
-        return result
-
     monkeypatch.setattr(formatter_module.pd, "read_sas", tracked_read)
-    monkeypatch.setattr(formatter_module.tempfile, "TemporaryFile", tracked_copy)
-    config = {"sas_format": sas_format, "use_original_schema": original, "dump_to_file": dump, "chunksize": 2}
+    config = {"sas_format": sas_format, "use_original_schema": original, "chunksize": 2, "dump_to_file": dump}
     if detect is not None:
         config["detect_integers"] = detect
     extract(formatter_module, filename, config)
-    assert len(calls) == (2 if detect else 1)
-    assert len(copies) == (1 if detect else 0)
-    assert all(copy.closed for copy in copies)
+    assert len(calls) == 1
+    if sas_format == "sas7bdat" and not dump:
+        assert isinstance(calls[0], formatter_module.ForwardSeekStream2)
 
 
-def test_integer_detection_cleans_up_on_error(formatter_module, monkeypatch):
-    sources = []
+@pytest.mark.parametrize("detect,provided", [(True, False), (True, True), (False, True)])
+def test_sample_and_dss_types_preserve_later_incompatible_values(formatter_module, monkeypatch, detect, provided):
+    records = [
+        {"decimal": 2.0, "flag": 0.0, "wide": 2.0, "fixed_int": 1.0},
+        {"decimal": 2.5, "flag": 2.0, "wide": float(2**31), "fixed_int": 1.0},
+    ]
+    chunks_read = []
+
+    class Reader:
+        columns = [SimpleNamespace(name=name, ctype=b"d", format="") for name in records[0]]
+
+        def __next__(self):
+            if len(chunks_read) == len(records):
+                raise StopIteration
+            row = records[len(chunks_read)]
+            chunks_read.append(row)
+            return pd.DataFrame([row])
 
     def read_sas(source, **kwargs):
-        sources.append(source)
-        raise ValueError("Invalid SAS file")
+        assert kwargs["chunksize"] == 1
+        return Reader()
 
     monkeypatch.setattr(formatter_module.pd, "read_sas", read_sas)
-    with pytest.raises(ValueError, match="Invalid SAS file"):
-        formatter_module.SASFormatExtractor(io.BytesIO(b"invalid"), None, {"detect_integers": True})
-    assert sources[0].closed
+    dss_types = {"decimal": "double", "flag": "boolean", "wide": "bigint", "fixed_int": "int"}
+    schema = {"columns": [{"name": n, "type": t} for n, t in dss_types.items()]} if provided else None
+    extractor = formatter_module.SASFormatExtractor(io.BytesIO(), schema, {
+        "use_original_schema_and_infer_numeric": detect, "chunksize": 1,
+    })
+    expected_types = {
+        (True, False): ["INT", "BOOLEAN", "INT", "BOOLEAN"],
+        (True, True): ["DOUBLE", "BOOLEAN", "BIGINT", "INT"],
+        (False, True): ["STRING"] * 4,
+    }[detect, provided]
+    assert [c["type"] for c in extractor.read_schema()] == expected_types
+    assert len(chunks_read) == 1
+    first = extractor.read_row()
+    assert len(chunks_read) == 1
+    assert type(first["flag"]) is (bool if detect else float)
+    assert type(first["decimal"]) is (int if detect and not provided else float)
+    assert type(first["fixed_int"]) is (int if detect and provided else bool if detect else float)
+    later = extractor.read_row()
+    assert later["decimal"] == 2.5
+    assert later["flag"] == 2.0 and isinstance(later["flag"], float)
+    assert later["wide"] == 2**31
+    assert isinstance(later["wide"], int if detect and provided else float)
+    assert extractor.read_row() is None
 
 
-def test_integer_option_is_disabled_by_default():
+def test_forward_reads_keep_bytes_across_short_reads(formatter_module):
+    class ShortStream(io.BytesIO):
+        def readinto(self, buffer):
+            return super().readinto(memoryview(buffer)[:3])
+
+    stream = formatter_module.ForwardSeekStream2(ShortStream(b"0123456789"))
+    assert stream.read(8) == b"01234567"
+    assert stream.read(4) == b"89"
+
+
+def test_combined_option_replaces_both_checkboxes_and_is_disabled_by_default():
     descriptor = json.loads((ROOT / "python-formats/sas/format.json").read_text())
-    option = next(param for param in descriptor["params"] if param["name"] == "detect_integers")
+    params = {param["name"]: param for param in descriptor["params"]}
+    assert "use_original_schema" not in params
+    assert "detect_integers" not in params
+    option = params["use_original_schema_and_infer_numeric"]
     assert option["type"] == "BOOLEAN"
     assert option["defaultValue"] is False
 
 
+@pytest.mark.parametrize("config,expected", [
+    ({"use_original_schema": True}, "DOUBLE"),
+    ({"use_original_schema": False, "detect_integers": True}, "INT"),
+    ({"use_original_schema": False, "detect_integers": False, "use_original_schema_and_infer_numeric": True}, "INT"),
+    ({"use_original_schema": True, "detect_integers": True, "use_original_schema_and_infer_numeric": False}, "STRING"),
+])
+def test_combined_option_takes_precedence_over_legacy_settings(formatter_module, config, expected):
+    schema, _ = extract(formatter_module, "airline.sas7bdat", dict(config, chunksize=500))
+    assert schema[0]["type"] == expected
+
+
 @pytest.mark.parametrize("dump", [False, True])
-@pytest.mark.parametrize("schema", [None, {"columns": []}])
-def test_boolean_xport_values(formatter_module, tmp_path, dump, schema):
+def test_boolean_xport_values(formatter_module, tmp_path, dump):
     contents = (RESOURCES / "mixed.xpt").read_bytes()
     # Replace NUMBER values 1.5 and -2 with IBM float 1, preserving DATETIME.
     for original, replacement in [
@@ -384,8 +420,8 @@ def test_boolean_xport_values(formatter_module, tmp_path, dump, schema):
     path = tmp_path / "booleans.xpt"
     path.write_bytes(contents)
     detected, rows = extract(formatter_module, path, {
-        "sas_format": "xport", "detect_integers": True, "chunksize": 1, "dump_to_file": dump,
-    }, schema)
+        "sas_format": "xport", "use_original_schema_and_infer_numeric": True, "chunksize": 1, "dump_to_file": dump,
+    })
     assert detected == [
         {"name": "NUMBER", "type": "BOOLEAN"},
         {"name": "TEXT", "type": "STRING"},

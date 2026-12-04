@@ -4,50 +4,36 @@ This plugin provides a custom format reader to import the contents of a .sas7bda
 
 This implementation will work with almost any SAS file but may be slower than the default one provided with DSS. It is provided by the Pandas library shipped with DSS, and may change when future Pandas versions are released.
 
-## Original SAS schema
+## Original SAS schema and numeric type inference
 
-In **SAS using Pandas**, enable **Use original SAS schema** to extract column types from the file metadata for SAS7BDAT and XPORT files:
+In **SAS using Pandas**, enable **Use original SAS schema and infer numeric types**
+for SAS7BDAT or XPORT files. The formatter uses the file metadata for strings
+and for date and datetime formats recognized by Pandas. SAS dates and datetimes
+are imported as `dateonly` and `datetimenotz` without a timezone shift. SAS
+value labels and unrecognized display formats are not reproduced.
 
-- SAS numeric columns become DSS `double` columns, even when all values are missing. SAS does not distinguish integer and floating-point storage types.
-- SAS character columns become DSS `string` columns.
-- Numeric columns with date formats recognized by Pandas become DSS `dateonly` columns. SAS dates count days from 1960-01-01.
-- Numeric columns with datetime formats recognized by Pandas become DSS `datetimenotz` columns. SAS datetimes count seconds from 1960-01-01. Missing values remain empty.
+When DSS does not supply a schema, the formatter suggests `boolean`, `int`
+(signed 32-bit), `bigint` (signed 64-bit), and `double` types from the first
+chunk. The chunk size is the one configured for the dataset.
 
-SAS dates carry no timezone. They are imported without adding a timezone or shifting the recorded date or time, using DSS-compatible values (`YYYY-MM-DD` for dates and `YYYY-MM-DD HH:MM:SS` with optional fractional seconds for datetimes).
+A numeric column with only 0 and/or 1 among the sampled non-missing values
+is suggested as `boolean`. A column with only missing sampled values is
+suggested as `double`. Later rows can contain values that require a wider type.
 
-The option is disabled by default, including for existing datasets whose configuration does not contain it. With it disabled, schema detection and row values keep their previous behavior. The **SAS using sas7bdat** reader is unchanged.
+Review and edit column types in the DSS **Schema** tab. With detection enabled,
+a schema supplied by DSS takes precedence for numeric columns. Use `bigint`
+for integers outside the signed 32-bit range and `double` for fractional values.
+The formatter preserves values that do not fit the selected type so DSS can
+validate them. Missing values stay null.
 
-For an existing dataset, enable the option and use DSS's schema detection again to update its stored schema. SAS display formats, value labels, and formats not recognized by Pandas are not reproduced.
+The option is disabled by default. For an existing dataset, select the new
+option explicitly in its format settings. Previously saved settings are
+still understood when the combined option is absent.
 
-## Integer and boolean detection
-
-Enable **Detect integer and boolean columns** in **SAS using Pandas** to distinguish DSS `boolean`, `int`
-(signed 32-bit), `bigint` (signed 64-bit) and `double` columns from their values.
-This option includes original SAS schema handling for strings and recognized
-dates/datetimes, even if **Use original SAS schema** is disabled.
-
-Numeric columns whose non-missing values are exclusively 0 and/or 1 become
-`boolean` columns, with 0 imported as `False` and 1 as `True`. This also applies
-to columns containing only zeros or only ones. This is an inference from values,
-so numeric identifiers containing only 0/1 will also become booleans. Strings
-such as `"true"`, `"false"`, `"0"` and `"1"` remain strings. Missing values stay null.
-Detection uses the values decoded by Pandas. In testing with Pandas 2.2.3,
-XPORT zeros encoded as eight zero bytes were decoded as tiny nonzero floats;
-columns containing these values remain `double`, rather than being rounded
-and potentially changing legitimate small values.
-
-All non-missing values in a column must be finite, exactly integral and within
-the corresponding integer range. Fractional values are never rounded. Empty
-columns and numeric columns containing only missing values remain `double`;
-missing values are returned as null. Conversion uses the values decoded by
-Pandas and cannot recover precision already lost in the SAS file.
-
-The option is disabled by default. Only enabling it creates a temporary disk copy
-and reads the entire file by chunks before extracting rows in a second pass.
-This delays previews and uses temporary disk space proportional to the file size,
-while keeping memory usage bounded by the chunk size. **Dump to file** does not
-add another copy when integer detection is enabled. Re-run DSS schema detection
-after enabling the option on an existing dataset.
+When enabled in the SAS7BDAT streaming
+mode, inference reuses the first chunk for row extraction. A large chunk can
+still exceed DSS's preview read budget. XPORT buffering and **Dump to file**
+follow their usual read paths.
 
 ## License
 
