@@ -99,13 +99,7 @@ class SASFormatExtractor(FormatExtractor):
         self.sas_format = sas_format
         self.hasSchema = schema != None
         self.encoding = encoding
-        combined_option = config.get("use_original_schema_and_infer_numeric")
-        # Older dataset settings keep their behavior until the new option is set.
-        if combined_option is None:
-            infer_numeric = config.get("detect_integers", False)
-            self.use_original_schema = config.get("use_original_schema", False) or infer_numeric
-        else:
-            self.use_original_schema = infer_numeric = combined_option
+        self.use_original_schema_and_infer_numeric = config.get("use_original_schema_and_infer_numeric", False)
         self.original_schema = None
         self.date_units = {}
         self.numeric_types = {}
@@ -113,9 +107,9 @@ class SASFormatExtractor(FormatExtractor):
         self._first_row_returned = False
 
         logger.info(
-            "SASFormatExtractor: opening format=%s chunksize=%d infer_numeric=%s "
-            "use_original_schema=%s dump_to_file=%s",
-            sas_format, chunksize, infer_numeric, self.use_original_schema, dump_to_file,
+            "SASFormatExtractor: opening format=%s chunksize=%d "
+            "use_original_schema_and_infer_numeric=%s dump_to_file=%s",
+            sas_format, chunksize, self.use_original_schema_and_infer_numeric, dump_to_file,
         )
 
         if sas_format.lower() == 'xport' and not dump_to_file:
@@ -155,17 +149,17 @@ class SASFormatExtractor(FormatExtractor):
                                         encoding=encoding,
                                         chunksize=chunksize)
 
-        if self.use_original_schema:
+        if self.use_original_schema_and_infer_numeric:
             schema_types = (
                 {column['name']: column['type'].upper() for column in schema['columns']}
                 if schema is not None else {}
             )
             self.original_schema = self.get_original_schema(schema_types)
-            if infer_numeric and schema is not None:
+            if schema is not None:
                 self.apply_numeric_types(schema_types)
                 logger.info("SASFormatExtractor: using numeric types from the DSS schema")
 
-        self.get_chunk(infer_schema=infer_numeric and schema is None)
+        self.get_chunk(infer_schema=self.use_original_schema_and_infer_numeric and schema is None)
         logger.info("SASFormatExtractor: ready after %.3f s, first chunk has %d rows",
                     time.monotonic() - self._started_at, len(self.chunk))
 
@@ -280,7 +274,7 @@ class SASFormatExtractor(FormatExtractor):
             frame = next(self.iterator)
         except StopIteration:
             logger.info("get_chunk: reached end of input")
-            if not self.use_original_schema:
+            if not self.use_original_schema_and_infer_numeric:
                 raise
             self.chunk = []
             self.chunk_nb = 0
@@ -295,14 +289,15 @@ class SASFormatExtractor(FormatExtractor):
         else:
             self.chunk = [OrderedDict(row) for i, row in frame.iterrows()]
 
-        if self.use_original_schema:
+        if self.use_original_schema_and_infer_numeric:
             self.chunk = [self.convert_original_row(row) for row in self.chunk]
 
         self.chunk_nb = 0
 
     def read_schema(self):
-        logger.info("read_schema: called with use_original_schema=%s", self.use_original_schema)
-        if self.use_original_schema:
+        logger.info("read_schema: called with use_original_schema_and_infer_numeric=%s",
+                    self.use_original_schema_and_infer_numeric)
+        if self.use_original_schema_and_infer_numeric:
             return self.original_schema
 
         # For XPORT format, we need to extract the schema from the fields
@@ -344,7 +339,7 @@ class SASFormatExtractor(FormatExtractor):
         try:
             if self.chunk_nb >= len(self.chunk):
                 self.get_chunk()
-                if self.use_original_schema and not self.chunk:
+                if self.use_original_schema_and_infer_numeric and not self.chunk:
                     return None
 
             self.chunk_nb += 1

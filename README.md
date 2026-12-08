@@ -28,9 +28,8 @@ validate them. Missing values stay null. For XPORT, a SAS date or datetime
 column keeps its underlying numeric values when the DSS schema gives it a
 non-temporal type, such as `double` or `string`.
 
-The option is disabled by default. For an existing dataset, select the new
-option explicitly in its format settings. Previously saved settings are
-still understood when the combined option is absent.
+The option is disabled by default. If you enabled schema detection in an
+earlier beta, enable this option in the dataset's format settings.
 
 When enabled in the SAS7BDAT streaming
 mode, inference reuses the first chunk for row extraction. A large chunk can

@@ -58,7 +58,7 @@ def extract(module, filename, config, schema=None):
 
 
 @pytest.mark.parametrize("filename", ["cars.sas7bdat", "airline.sas7bdat", "datetime.sas7bdat", "highdate.sas7bdat"])
-@pytest.mark.parametrize("option", [{}, {"use_original_schema": False}])
+@pytest.mark.parametrize("option", [{}, {"use_original_schema_and_infer_numeric": False}])
 @pytest.mark.parametrize("schema", [None, {"columns": [{"name": "MPG", "type": "string"}]}])
 def test_existing_sas7bdat_behavior(formatter_module, filename, option, schema):
     detected, rows = extract(formatter_module, filename, dict(option, chunksize=2), schema)
@@ -71,10 +71,10 @@ def test_existing_sas7bdat_behavior(formatter_module, filename, option, schema):
 
 @pytest.mark.parametrize("filename,count", [("cars.sas7bdat", 392), ("airline.sas7bdat", 32)])
 @pytest.mark.parametrize("dump", [False, True])
-@pytest.mark.parametrize("schema", [None, {"columns": [{"name": "MPG", "type": "double"}]}])
+@pytest.mark.parametrize("schema", [{"columns": []}, {"columns": [{"name": "MPG", "type": "double"}]}])
 def test_original_numeric_schema(formatter_module, filename, count, dump, schema):
     detected, rows = extract(formatter_module, filename, {
-        "use_original_schema": True, "chunksize": 2, "dump_to_file": dump,
+        "use_original_schema_and_infer_numeric": True, "chunksize": 2, "dump_to_file": dump,
     }, schema)
     frame = pd.read_sas(RESOURCES / filename, encoding="latin_1")
     assert detected == [{"name": name, "type": "DOUBLE"} for name in frame.columns]
@@ -88,10 +88,10 @@ def test_original_numeric_schema(formatter_module, filename, count, dump, schema
 @pytest.mark.parametrize("schema", [None, {"columns": [{"name": "Date1", "type": "date"}]}])
 def test_original_dates(formatter_module, filename, dump, schema):
     detected, rows = extract(formatter_module, filename, {
-        "use_original_schema": True, "chunksize": 1, "dump_to_file": dump,
+        "use_original_schema_and_infer_numeric": True, "chunksize": 1, "dump_to_file": dump,
     }, schema)
     frame = pd.read_sas(RESOURCES / filename, encoding="latin_1")
-    expected_types = (["DOUBLE", "DATEONLY"] if filename == "highdate.sas7bdat"
+    expected_types = (["INT" if schema is None else "DOUBLE", "DATEONLY"] if filename == "highdate.sas7bdat"
                       else ["DATEONLY", "DATEONLY", "DATETIMENOTZ", "DATETIMENOTZ", "DATEONLY"])
     assert [column["type"] for column in detected] == expected_types
     expected = []
@@ -111,7 +111,8 @@ def test_original_dates(formatter_module, filename, dump, schema):
 @pytest.mark.parametrize("schema", [None, {"columns": [{"name": "NUMBER", "type": "double"}]}])
 def test_original_xport_schema_and_values(formatter_module, dump, schema):
     detected, rows = extract(formatter_module, "mixed.xpt", {
-        "sas_format": "xport", "use_original_schema": True, "chunksize": 1, "dump_to_file": dump,
+        "sas_format": "xport", "use_original_schema_and_infer_numeric": True,
+        "chunksize": 1, "dump_to_file": dump,
     }, schema)
     assert detected == [
         {"name": "NUMBER", "type": "DOUBLE"},
@@ -201,7 +202,7 @@ def test_original_out_of_range_dates(formatter_module, tmp_path, dump, schema, s
     path.write_bytes(contents.replace(original, invalid))
 
     detected, rows = extract(formatter_module, path, {
-        "sas_format": sas_format, "use_original_schema": True,
+        "sas_format": sas_format, "use_original_schema_and_infer_numeric": True,
         "chunksize": 1, "dump_to_file": dump,
     }, schema)
     assert {"name": date_column, "type": "DATEONLY"} in detected
@@ -216,7 +217,7 @@ def test_original_out_of_range_dates(formatter_module, tmp_path, dump, schema, s
     json.dumps(rows, allow_nan=False)
 
 
-@pytest.mark.parametrize("option", [{}, {"use_original_schema": False}])
+@pytest.mark.parametrize("option", [{}, {"use_original_schema_and_infer_numeric": False}])
 @pytest.mark.parametrize("dump", [False, True])
 def test_existing_xport_behavior(formatter_module, option, dump):
     detected, rows = extract(formatter_module, "mixed.xpt", dict(option, sas_format="xport", chunksize=1, dump_to_file=dump))
@@ -257,7 +258,7 @@ def test_schema_comes_from_metadata_not_sample(formatter_module, monkeypatch, sa
 
     monkeypatch.setattr(formatter_module.pd, "read_sas", lambda *args, **kwargs: Reader())
     extractor = formatter_module.SASFormatExtractor(io.BytesIO(), None, {
-        "sas_format": sas_format, "use_original_schema": True,
+        "sas_format": sas_format, "use_original_schema_and_infer_numeric": True,
     })
     assert extractor.read_schema() == [
         {"name": "num", "type": "DOUBLE"},
@@ -276,8 +277,9 @@ def test_schema_comes_from_metadata_not_sample(formatter_module, monkeypatch, sa
 @pytest.mark.parametrize("dump", [False, True])
 def test_integer_detection_real_files(formatter_module, filename, sas_format, dump):
     config = {"sas_format": sas_format, "chunksize": 500, "dump_to_file": dump}
-    original, original_rows = extract(formatter_module, filename, dict(config, use_original_schema=True))
-    detected, rows = extract(formatter_module, filename, dict(config, use_original_schema_and_infer_numeric=True))
+    config["use_original_schema_and_infer_numeric"] = True
+    original, original_rows = extract(formatter_module, filename, config, {"columns": []})
+    detected, rows = extract(formatter_module, filename, config)
     expected_types = {
         "cars.sas7bdat": ["DOUBLE", "INT", "DOUBLE", "INT"],
         "airline.sas7bdat": ["INT", "DOUBLE", "DOUBLE", "DOUBLE", "DOUBLE", "DOUBLE"],
@@ -357,11 +359,10 @@ def test_integer_detection_first_chunk_bounds(formatter_module, monkeypatch, sas
     assert len(readers) == 1
 
 
-@pytest.mark.parametrize("detect", [None, False, True])
-@pytest.mark.parametrize("original", [False, True])
+@pytest.mark.parametrize("infer_schema", [False, True])
 @pytest.mark.parametrize("dump", [False, True])
 @pytest.mark.parametrize("filename,sas_format", [("airline.sas7bdat", "sas7bdat"), ("mixed.xpt", "xport")])
-def test_single_pandas_reader(formatter_module, monkeypatch, detect, original, dump, filename, sas_format):
+def test_single_pandas_reader(formatter_module, monkeypatch, infer_schema, dump, filename, sas_format):
     read_sas = formatter_module.pd.read_sas
     calls = []
 
@@ -370,9 +371,10 @@ def test_single_pandas_reader(formatter_module, monkeypatch, detect, original, d
         return read_sas(*args, **kwargs)
 
     monkeypatch.setattr(formatter_module.pd, "read_sas", tracked_read)
-    config = {"sas_format": sas_format, "use_original_schema": original, "chunksize": 2, "dump_to_file": dump}
-    if detect is not None:
-        config["detect_integers"] = detect
+    config = {
+        "sas_format": sas_format, "use_original_schema_and_infer_numeric": infer_schema,
+        "chunksize": 2, "dump_to_file": dump,
+    }
     extract(formatter_module, filename, config)
     assert len(calls) == 1
     if sas_format == "sas7bdat" and not dump:
@@ -437,25 +439,12 @@ def test_forward_reads_keep_bytes_across_short_reads(formatter_module):
     assert stream.read(4) == b"89"
 
 
-def test_combined_option_replaces_both_checkboxes_and_is_disabled_by_default():
+def test_combined_option_is_disabled_by_default():
     descriptor = json.loads((ROOT / "python-formats/sas/format.json").read_text())
     params = {param["name"]: param for param in descriptor["params"]}
-    assert "use_original_schema" not in params
-    assert "detect_integers" not in params
     option = params["use_original_schema_and_infer_numeric"]
     assert option["type"] == "BOOLEAN"
     assert option["defaultValue"] is False
-
-
-@pytest.mark.parametrize("config,expected", [
-    ({"use_original_schema": True}, "DOUBLE"),
-    ({"use_original_schema": False, "detect_integers": True}, "INT"),
-    ({"use_original_schema": False, "detect_integers": False, "use_original_schema_and_infer_numeric": True}, "INT"),
-    ({"use_original_schema": True, "detect_integers": True, "use_original_schema_and_infer_numeric": False}, "STRING"),
-])
-def test_combined_option_takes_precedence_over_legacy_settings(formatter_module, config, expected):
-    schema, _ = extract(formatter_module, "airline.sas7bdat", dict(config, chunksize=500))
-    assert schema[0]["type"] == expected
 
 
 @pytest.mark.parametrize("dump", [False, True])
