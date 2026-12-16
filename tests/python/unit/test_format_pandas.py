@@ -85,7 +85,7 @@ def test_original_numeric_schema(formatter_module, filename, count, dump, schema
 
 @pytest.mark.parametrize("filename", ["datetime.sas7bdat", "highdate.sas7bdat"])
 @pytest.mark.parametrize("dump", [False, True])
-@pytest.mark.parametrize("schema", [None, {"columns": [{"name": "Date1", "type": "date"}]}])
+@pytest.mark.parametrize("schema", [None, {"columns": [{"name": "Date1", "type": "dateonly"}]}])
 def test_original_dates(formatter_module, filename, dump, schema):
     detected, rows = extract(formatter_module, filename, {
         "use_original_schema_and_infer_numeric": True, "chunksize": 1, "dump_to_file": dump,
@@ -126,6 +126,29 @@ def test_original_xport_schema_and_values(formatter_module, dump, schema):
         {"NUMBER": None, "TEXT": "missing", "DATE": None, "DATETIME": None},
     ]
     json.dumps(rows, allow_nan=False)
+
+
+@pytest.mark.parametrize("filename,sas_format,date_col,datetime_col,row_index,date,clock", [
+    ("mixed.xpt", "xport", "DATE", "DATETIME", 1, "2020-01-01", "1960-01-01T00:00:01.500000"),
+    ("datetime.sas7bdat", "sas7bdat", "Date1", "DateTimeHi", 2, "2016-02-29", "2016-02-29T23:59:59.123000"),
+])
+@pytest.mark.parametrize("date_target,datetime_target", [
+    ("datetimenotz", "dateonly"), ("date", "datetimetz"),
+])
+def test_saved_temporal_schema(formatter_module, filename, sas_format, date_col, datetime_col,
+                               row_index, date, clock, date_target, datetime_target):
+    schema = {"columns": [{"name": date_col, "type": date_target},
+                          {"name": datetime_col, "type": datetime_target}]}
+    detected, rows = extract(formatter_module, filename, {
+        "sas_format": sas_format, "use_original_schema_and_infer_numeric": True, "chunksize": 1,
+    }, schema)
+    assert {"name": date_col, "type": date_target.upper()} in detected
+    assert {"name": datetime_col, "type": datetime_target.upper()} in detected
+    assert rows[row_index][date_col] == date + (" 00:00:00" if date_target == "datetimenotz" else "T00:00:00Z")
+    assert rows[row_index][datetime_col] == (clock[:10] if datetime_target == "dateonly" else clock + "Z")
+    if sas_format == "xport":
+        assert rows[-1][date_col] is None
+        assert rows[-1][datetime_col] is None
 
 
 def test_xport_ascii_formats_with_cp037_values(formatter_module, tmp_path):
@@ -223,11 +246,12 @@ def test_original_out_of_range_dates(formatter_module, tmp_path, dump, schema, s
         "sas_format": sas_format, "use_original_schema_and_infer_numeric": True,
         "chunksize": 1, "dump_to_file": dump,
     }, schema)
-    assert {"name": date_column, "type": "DATEONLY"} in detected
+    saved_date = sas_format == "xport" and schema is not None
+    assert {"name": date_column, "type": "DATE" if saved_date else "DATEONLY"} in detected
     assert rows[0 if sas_format == "sas7bdat" else 1][date_column] is None
     if sas_format == "xport":
         assert len(rows) == 3
-        assert rows[0]["DATE"] == "1960-01-01"
+        assert rows[0]["DATE"] == ("1960-01-01T00:00:00Z" if saved_date else "1960-01-01")
         assert rows[1]["DATETIME"] == "1960-01-01 00:00:01.500000"
         assert rows[2]["TEXT"] == "missing"
     else:

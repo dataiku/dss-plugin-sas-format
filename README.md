@@ -10,7 +10,11 @@ In **SAS using Pandas**, enable **Use original SAS schema and infer numeric type
 for SAS7BDAT or XPORT files. The formatter uses the file metadata for strings
 and for date and datetime formats recognized by Pandas. SAS dates and datetimes
 are imported as `dateonly` and `datetimenotz` without a timezone shift. SAS
-value labels and unrecognized display formats are not reproduced.
+value labels and unrecognized display formats are not reproduced. When DSS
+supplies a temporal type for a SAS date or datetime column, that type determines
+the output. A date becomes midnight when a time is required. A `dateonly`
+column keeps the calendar date. For `date` (also called `datetimetz`), the
+reader interprets the SAS clock time as UTC.
 
 When DSS does not supply a schema, the formatter suggests `boolean`, `int`
 (signed 32-bit), `bigint` (signed 64-bit), and `double` types from the first

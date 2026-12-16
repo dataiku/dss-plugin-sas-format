@@ -99,7 +99,7 @@ class SASFormatExtractor(FormatExtractor):
         self.encoding = encoding
         self.use_original_schema_and_infer_numeric = config.get("use_original_schema_and_infer_numeric", False)
         self.original_schema = None
-        self.date_units = {}
+        self.temporal_columns = {}
         self.numeric_types = {}
         self._started_at = time.monotonic()
         self._first_row_returned = False
@@ -193,7 +193,7 @@ class SASFormatExtractor(FormatExtractor):
                 self.numeric_types[name] = column_type
 
     def get_original_schema(self, schema_types):
-        """Map SAS metadata to DSS types and respect non-temporal XPORT overrides."""
+        """Map SAS metadata to DSS types, applying saved temporal types where available."""
         logger.debug("get_original_schema: reading column types from SAS metadata")
         schema = []
         is_xport = self.sas_format.lower() == 'xport'
@@ -227,11 +227,14 @@ class SASFormatExtractor(FormatExtractor):
             # XPORT values are still numeric and can be kept for a saved non-temporal type.
             if numeric and (not is_xport or dss_type is None or dss_type in DSS_TEMPORAL_TYPES):
                 if sas_format in sas_constants.sas_date_formats:
-                    self.date_units[name] = 'days'
                     column_type = "DATEONLY"
                 elif sas_format in sas_constants.sas_datetime_formats:
-                    self.date_units[name] = 'seconds'
                     column_type = "DATETIMENOTZ"
+                if column_type in DSS_TEMPORAL_TYPES:
+                    unit = 'days' if column_type == 'DATEONLY' else 'seconds'
+                    if dss_type in DSS_TEMPORAL_TYPES:
+                        column_type = dss_type
+                    self.temporal_columns[name] = (unit, column_type)
             schema.append({"name": name, "type": column_type})
         return schema
 
@@ -250,20 +253,25 @@ class SASFormatExtractor(FormatExtractor):
                     limit = 2 ** (INTEGER_BITS[column_type] - 1)
                     if -limit <= value < limit and value % 1 == 0:
                         row[name] = int(value)
-            elif name in self.date_units:
+            elif name in self.temporal_columns:
+                unit, target_type = self.temporal_columns[name]
                 try:
                     # Pandas converts SAS7BDAT dates, but leaves XPORT dates numeric.
                     if isinstance(value, Real):
-                        value = datetime(1960, 1, 1) + timedelta(**{self.date_units[name]: float(value)})
+                        delta = timedelta(**{unit: float(value)})
+                        if unit == 'days':
+                            delta = timedelta(days=delta.days)
+                        value = datetime(1960, 1, 1) + delta
                     # Pandas timestamps can have years outside DSS's supported range.
                     if not 1 <= value.year <= 9999:
                         row[name] = None
+                    elif target_type == 'DATEONLY':
+                        row[name] = value.date().isoformat()
+                    elif target_type == 'DATETIMENOTZ':
+                        row[name] = value.isoformat(sep=' ')
                     else:
-                        # SAS dates and datetimes have no timezone.
-                        if self.date_units[name] == 'days':
-                            row[name] = value.date().isoformat()
-                        else:
-                            row[name] = value.isoformat(sep=' ')
+                        # SAS has no timezone. Interpret the clock time as UTC for a DSS instant.
+                        row[name] = value.isoformat() + 'Z'
                 except (OverflowError, ValueError):
                     row[name] = None
         return row
