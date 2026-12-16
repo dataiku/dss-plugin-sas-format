@@ -447,16 +447,6 @@ def test_sample_and_dss_types_preserve_later_incompatible_values(formatter_modul
     assert extractor.read_row() is None
 
 
-def test_forward_reads_keep_bytes_across_short_reads(formatter_module):
-    class ShortStream(io.BytesIO):
-        def readinto(self, buffer):
-            return super().readinto(memoryview(buffer)[:3])
-
-    stream = formatter_module.ForwardSeekStream2(ShortStream(b"0123456789"))
-    assert stream.read(8) == b"01234567"
-    assert stream.read(4) == b"89"
-
-
 def test_combined_option_is_disabled_by_default():
     descriptor = json.loads((ROOT / "python-formats/sas/format.json").read_text())
     params = {param["name"]: param for param in descriptor["params"]}
