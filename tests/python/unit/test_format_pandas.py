@@ -128,6 +128,24 @@ def test_original_xport_schema_and_values(formatter_module, dump, schema):
     json.dumps(rows, allow_nan=False)
 
 
+def test_xport_ascii_formats_with_cp037_values(formatter_module, tmp_path):
+    contents = (RESOURCES / "mixed.xpt").read_bytes()
+    for text in ("café", "second", "missing"):
+        contents = contents.replace(text.encode("latin_1"), text.encode("cp037"), 1)
+    path = tmp_path / "cp037.xpt"
+    path.write_bytes(contents)
+
+    detected, rows = extract(formatter_module, path, {
+        "sas_format": "xport", "encoding": "cp037", "use_original_schema_and_infer_numeric": True,
+    })
+
+    assert {"name": "DATE", "type": "DATEONLY"} in detected
+    assert {"name": "DATETIME", "type": "DATETIMENOTZ"} in detected
+    assert rows[0]["TEXT"] == "café"
+    assert rows[1]["DATE"] == "2020-01-01"
+    assert rows[1]["DATETIME"] == "1960-01-01 00:00:01.500000"
+
+
 @pytest.mark.parametrize("dump", [False, True])
 @pytest.mark.parametrize("date_type,expected_type", [("double", float), ("int", int)])
 def test_xport_temporal_formats_respect_saved_non_temporal_types(formatter_module, dump, date_type, expected_type):

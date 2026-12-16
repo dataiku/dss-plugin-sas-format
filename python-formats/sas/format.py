@@ -20,14 +20,12 @@ DSS_TEMPORAL_TYPES = {'DATE', 'DATETIMETZ', 'DATETIMENOTZ', 'DATEONLY'}
 class SASFormatter(Formatter):
     def __init__(self, config, plugin_config):
         Formatter.__init__(self, config, plugin_config)
-        # The DSS custom format worker does not configure Python logging.
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     def get_output_formatter(self, stream, schema):
         raise NotImplementedError
 
     def get_format_extractor(self, stream, schema=None):
-        logger.info("get_format_extractor: called with schema_provided=%s", schema is not None)
+        logger.debug("get_format_extractor: called with schema_provided=%s", schema is not None)
         return SASFormatExtractor(stream, schema, self.config)
 
  
@@ -106,14 +104,14 @@ class SASFormatExtractor(FormatExtractor):
         self._started_at = time.monotonic()
         self._first_row_returned = False
 
-        logger.info(
+        logger.debug(
             "SASFormatExtractor: opening format=%s chunksize=%d "
             "use_original_schema_and_infer_numeric=%s dump_to_file=%s",
             sas_format, chunksize, self.use_original_schema_and_infer_numeric, dump_to_file,
         )
 
         if sas_format.lower() == 'xport' and not dump_to_file:
-            logger.info("SASFormatExtractor: buffering XPORT input in memory")
+            logger.debug("SASFormatExtractor: buffering XPORT input in memory")
             buffer = io.BytesIO()
             for data in iter((lambda: stream.read(500000)), b''):
                 buffer.write(data)
@@ -125,7 +123,7 @@ class SASFormatExtractor(FormatExtractor):
                                         encoding=encoding,
                                         chunksize=chunksize)
         elif dump_to_file:
-            logger.info("SASFormatExtractor: copying input to disk for dump_to_file")
+            logger.debug("SASFormatExtractor: copying input to disk for dump_to_file")
             dirname, _ = os.path.split(os.path.abspath(__file__))
             with TmpFolder(dirname) as tmp_folder_path:
                 extension = 'xpt' if sas_format.lower() == 'xport' else 'sas7bdat'
@@ -140,7 +138,7 @@ class SASFormatExtractor(FormatExtractor):
                                             encoding=encoding,
                                             chunksize=chunksize)
         else:
-            logger.info("SASFormatExtractor: opening forward-only input stream")
+            logger.debug("SASFormatExtractor: opening forward-only input stream")
             read_from = ForwardSeekStream2(stream)
             
             self.iterator = pd.read_sas(read_from,
@@ -157,11 +155,11 @@ class SASFormatExtractor(FormatExtractor):
             self.original_schema = self.get_original_schema(schema_types)
             if schema is not None:
                 self.apply_numeric_types(schema_types)
-                logger.info("SASFormatExtractor: using numeric types from the DSS schema")
+                logger.debug("SASFormatExtractor: using numeric types from the DSS schema")
 
         self.get_chunk(infer_schema=self.use_original_schema_and_infer_numeric and schema is None)
-        logger.info("SASFormatExtractor: ready after %.3f s, first chunk has %d rows",
-                    time.monotonic() - self._started_at, len(self.chunk))
+        logger.debug("SASFormatExtractor: ready after %.3f s, first chunk has %d rows",
+                     time.monotonic() - self._started_at, len(self.chunk))
 
     def infer_integer_schema(self, frame):
         """Propose numeric types using only the first chunk."""
@@ -184,7 +182,7 @@ class SASFormatExtractor(FormatExtractor):
             else:
                 types[name] = 'INT'
         self.apply_numeric_types(types)
-        logger.info("infer_integer_schema: sampled %d rows from the first chunk", len(frame))
+        logger.debug("infer_integer_schema: sampled %d rows from the first chunk", len(frame))
 
     def apply_numeric_types(self, types):
         for column in self.original_schema:
@@ -196,7 +194,7 @@ class SASFormatExtractor(FormatExtractor):
 
     def get_original_schema(self, schema_types):
         """Map SAS metadata to DSS types and respect non-temporal XPORT overrides."""
-        logger.info("get_original_schema: reading column types from SAS metadata")
+        logger.debug("get_original_schema: reading column types from SAS metadata")
         schema = []
         is_xport = self.sas_format.lower() == 'xport'
         columns = self.iterator.fields if is_xport else self.iterator.columns
@@ -212,15 +210,17 @@ class SASFormatExtractor(FormatExtractor):
                     numeric_type = column.ntype
                     sas_format = getattr(column, 'nform', '')
                 numeric = numeric_type in (1, 'numeric', b'numeric')
+                if isinstance(sas_format, bytes):
+                    # XPORT stores standard format names in ASCII regardless of the text encoding.
+                    sas_format = sas_format.decode('ascii', errors='replace')
             else:
                 name = column.name
                 if isinstance(name, bytes):
                     name = name.decode(self.encoding)
                 numeric = column.ctype in ('d', b'd')
                 sas_format = column.format
-
-            if isinstance(sas_format, bytes):
-                sas_format = sas_format.decode(self.encoding)
+                if isinstance(sas_format, bytes):
+                    sas_format = sas_format.decode(self.encoding)
 
             column_type = "DOUBLE" if numeric else "STRING"
             dss_type = schema_types.get(name)
@@ -273,7 +273,7 @@ class SASFormatExtractor(FormatExtractor):
         try:
             frame = next(self.iterator)
         except StopIteration:
-            logger.info("get_chunk: reached end of input")
+            logger.debug("get_chunk: reached end of input")
             if not self.use_original_schema_and_infer_numeric:
                 raise
             self.chunk = []
@@ -295,8 +295,8 @@ class SASFormatExtractor(FormatExtractor):
         self.chunk_nb = 0
 
     def read_schema(self):
-        logger.info("read_schema: called with use_original_schema_and_infer_numeric=%s",
-                    self.use_original_schema_and_infer_numeric)
+        logger.debug("read_schema: called with use_original_schema_and_infer_numeric=%s",
+                     self.use_original_schema_and_infer_numeric)
         if self.use_original_schema_and_infer_numeric:
             return self.original_schema
 
@@ -345,8 +345,8 @@ class SASFormatExtractor(FormatExtractor):
             self.chunk_nb += 1
             if not self._first_row_returned:
                 self._first_row_returned = True
-                logger.info("read_row: returning first row after %.3f s from extractor start",
-                            time.monotonic() - self._started_at)
+                logger.debug("read_row: returning first row after %.3f s from extractor start",
+                             time.monotonic() - self._started_at)
             return self.chunk[self.chunk_nb - 1]
 
         except StopIteration:
