@@ -39,7 +39,7 @@ class ForwardSeekStream2(io.RawIOBase):
             if already_read == 0:
                 n = self.readinto(b)
             else:
-                    n = self.readinto(b[already_read:])
+                n = self.readinto(memoryview(b)[already_read:])
             #print("FSS: Now n=%s" % n)
             if n is None:
                 return None
