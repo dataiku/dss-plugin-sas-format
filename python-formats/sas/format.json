@@ -14,7 +14,7 @@
             "label": "Use original SAS schema and infer numeric types",
             "type": "BOOLEAN",
             "defaultValue": false,
-            "description": "Preserve SAS strings and recognized date and datetime types. Suggest boolean, int, bigint, and double types from the first chunk when DSS does not supply a schema. Later rows can contain different values. Saved DSS numeric types take precedence when supplied."
+            "description": "Preserve SAS text and date types. Infer numeric types from the first chunk if DSS has no schema."
         },
         {
             "name": "chunksize",
