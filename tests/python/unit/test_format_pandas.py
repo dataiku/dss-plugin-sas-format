@@ -399,6 +399,34 @@ def test_single_pandas_reader(formatter_module, monkeypatch, infer_schema, dump,
         assert isinstance(calls[0], formatter_module.ForwardSeekStream2)
 
 
+@pytest.mark.parametrize("column_type,minimum,maximum", [
+    ("tinyint", -128, 127),
+    ("smallint", -32768, 32767),
+])
+def test_saved_narrow_integer_bounds(formatter_module, monkeypatch, column_type, minimum, maximum):
+    values = [minimum, maximum, 8, minimum - 1, maximum + 1, 8.5, None]
+    frame = pd.DataFrame({"num": values}, dtype=float)
+
+    class Reader:
+        columns = [SimpleNamespace(name="num", ctype=b"d", format="")]
+
+        def __init__(self):
+            self.chunks = iter([frame])
+
+        def __next__(self):
+            return next(self.chunks)
+
+    monkeypatch.setattr(formatter_module.pd, "read_sas", lambda *args, **kwargs: Reader())
+    schema = {"columns": [{"name": "num", "type": column_type}]}
+    formatter = formatter_module.SASFormatter({"use_original_schema_and_infer_numeric": True}, {})
+    extractor = formatter.get_format_extractor(io.BytesIO(), schema)
+
+    assert extractor.read_schema() == [{"name": "num", "type": column_type.upper()}]
+    result = [row["num"] for row in iter(extractor.read_row, None)]
+    assert result == values
+    assert [type(value) for value in result] == [int, int, int, float, float, float, type(None)]
+
+
 @pytest.mark.parametrize("detect,provided", [(True, False), (True, True), (False, True)])
 def test_sample_and_dss_types_preserve_later_incompatible_values(formatter_module, monkeypatch, detect, provided):
     records = [

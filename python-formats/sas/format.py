@@ -13,7 +13,7 @@ from dataiku.customformat import Formatter, FormatExtractor
 from dataiku.base.utils import TmpFolder
 
 logger = logging.getLogger("sas-format")
-INTEGER_BITS = {'INT': 32, 'BIGINT': 64}
+INTEGER_BITS = {'TINYINT': 8, 'SMALLINT': 16, 'INT': 32, 'BIGINT': 64}
 DSS_TEMPORAL_TYPES = {'DATE', 'DATETIMETZ', 'DATETIMENOTZ', 'DATEONLY'}
 
 
