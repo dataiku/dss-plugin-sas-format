@@ -16,9 +16,8 @@ the output. A date becomes midnight when a time is required. A `dateonly`
 column keeps the calendar date. For `date` (also called `datetimetz`), the
 reader interprets the SAS clock time as UTC.
 
-When DSS does not supply a schema, the formatter suggests `boolean`, `int`
-(signed 32-bit), `bigint` (signed 64-bit), and `double` types from the first
-chunk. The chunk size is the one configured for the dataset.
+When DSS does not supply a schema, the formatter suggests `boolean`, `bigint` (signed 64-bit),
+and `double` types from the first chunk. The chunk size is the one configured for the dataset.
 
 A numeric column with only 0 and/or 1 among the sampled non-missing values
 is suggested as `boolean`. A column with only missing sampled values is

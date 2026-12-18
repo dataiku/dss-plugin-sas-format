@@ -175,12 +175,10 @@ class SASFormatExtractor(FormatExtractor):
             minimum, maximum = int(values.min()), int(values.max())
             if minimum < -(2**63) or maximum >= 2**63:
                 continue
-            if minimum < -(2**31) or maximum >= 2**31:
-                types[name] = 'BIGINT'
-            elif minimum >= 0 and maximum <= 1:
+            if minimum >= 0 and maximum <= 1:
                 types[name] = 'BOOLEAN'
             else:
-                types[name] = 'INT'
+                types[name] = 'BIGINT'
         self.apply_numeric_types(types)
         logger.debug("infer_integer_schema: sampled %d rows from the first chunk", len(frame))
 

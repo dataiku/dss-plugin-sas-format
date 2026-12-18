@@ -91,7 +91,7 @@ def test_original_dates(formatter_module, filename, dump, schema):
         "use_original_schema_and_infer_numeric": True, "chunksize": 1, "dump_to_file": dump,
     }, schema)
     frame = pd.read_sas(RESOURCES / filename, encoding="latin_1")
-    expected_types = (["INT" if schema is None else "DOUBLE", "DATEONLY"] if filename == "highdate.sas7bdat"
+    expected_types = (["BIGINT" if schema is None else "DOUBLE", "DATEONLY"] if filename == "highdate.sas7bdat"
                       else ["DATEONLY", "DATEONLY", "DATETIMENOTZ", "DATETIMENOTZ", "DATEONLY"])
     assert [column["type"] for column in detected] == expected_types
     expected = []
@@ -209,7 +209,7 @@ def test_xport_uses_pandas_column_names_with_latin1_values(formatter_module, tmp
     }, schema)
 
     assert detected == [
-        {"name": "ÉNUM", "type": "INT"},
+        {"name": "ÉNUM", "type": "INT" if with_schema else "BIGINT"},
         {"name": "TEXT", "type": "STRING"},
         {"name": "ÉDATE", "type": "DATEONLY"},
         {"name": "DATETIME", "type": "DATETIMENOTZ"},
@@ -323,17 +323,17 @@ def test_integer_detection_real_files(formatter_module, filename, sas_format, du
     original, original_rows = extract(formatter_module, filename, config, {"columns": []})
     detected, rows = extract(formatter_module, filename, config)
     expected_types = {
-        "cars.sas7bdat": ["DOUBLE", "INT", "DOUBLE", "INT"],
-        "airline.sas7bdat": ["INT", "DOUBLE", "DOUBLE", "DOUBLE", "DOUBLE", "DOUBLE"],
+        "cars.sas7bdat": ["DOUBLE", "BIGINT", "DOUBLE", "BIGINT"],
+        "airline.sas7bdat": ["BIGINT", "DOUBLE", "DOUBLE", "DOUBLE", "DOUBLE", "DOUBLE"],
         "mixed.xpt": ["DOUBLE", "STRING", "DATEONLY", "DATETIMENOTZ"],
         "datetime.sas7bdat": ["DATEONLY", "DATEONLY", "DATETIMENOTZ", "DATETIMENOTZ", "DATEONLY"],
-        "highdate.sas7bdat": ["INT", "DATEONLY"],
+        "highdate.sas7bdat": ["BIGINT", "DATEONLY"],
     }[filename]
     assert [c["type"] for c in detected] == expected_types
     assert [c["name"] for c in detected] == [c["name"] for c in original]
     assert rows == original_rows
     for column in detected:
-        if column["type"] in ("INT", "BIGINT"):
+        if column["type"] == "BIGINT":
             assert all(type(row[column["name"]]) is int for row in rows if row[column["name"]] is not None)
     json.dumps(rows, allow_nan=False)
 
@@ -344,11 +344,11 @@ def test_integer_detection_real_files(formatter_module, filename, sas_format, du
     ([None, 0.0, 1.0, None], "BOOLEAN"),
     ([0.0, 0.0], "BOOLEAN"),
     ([1.0, None, 1.0], "BOOLEAN"),
-    ([0.0, None, 1.0, 2.0], "INT"),
-    ([2.0, 1.0, 0.0], "INT"),
-    ([1.0, -1.0, 0.0], "INT"),
-    ([None, 0.0, -1.0, 42.0], "INT"),
-    ([float(-(2**31)), float(2**31 - 1)], "INT"),
+    ([0.0, None, 1.0, 2.0], "BIGINT"),
+    ([2.0, 1.0, 0.0], "BIGINT"),
+    ([1.0, -1.0, 0.0], "BIGINT"),
+    ([None, 0.0, -1.0, 42.0], "BIGINT"),
+    ([float(-(2**31)), float(2**31 - 1)], "BIGINT"),
     ([1.0, float(2**31)], "BIGINT"),
     ([float(-(2**31) - 1), 1.0], "BIGINT"),
     ([float(-(2**63)), float(2**63 - 1024)], "BIGINT"),
@@ -394,7 +394,7 @@ def test_integer_detection_first_chunk_bounds(formatter_module, monkeypatch, sas
             if expected == 'BOOLEAN':
                 assert type(row["num"]) is bool
                 assert row["num"] is bool(value)
-            elif expected in ("INT", "BIGINT"):
+            elif expected == "BIGINT":
                 assert type(row["num"]) is int
             else:
                 assert isinstance(row["num"], float)
@@ -480,7 +480,7 @@ def test_sample_and_dss_types_preserve_later_incompatible_values(formatter_modul
         "use_original_schema_and_infer_numeric": detect, "chunksize": 1,
     })
     expected_types = {
-        (True, False): ["INT", "BOOLEAN", "INT", "BOOLEAN"],
+        (True, False): ["BIGINT", "BOOLEAN", "BIGINT", "BOOLEAN"],
         (True, True): ["DOUBLE", "BOOLEAN", "BIGINT", "INT"],
         (False, True): ["STRING"] * 4,
     }[detect, provided]
@@ -495,7 +495,7 @@ def test_sample_and_dss_types_preserve_later_incompatible_values(formatter_modul
     assert later["decimal"] == 2.5
     assert later["flag"] == 2.0 and isinstance(later["flag"], float)
     assert later["wide"] == 2**31
-    assert isinstance(later["wide"], int if detect and provided else float)
+    assert isinstance(later["wide"], int if detect else float)
     assert extractor.read_row() is None
 
 
