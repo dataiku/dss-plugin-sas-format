@@ -10,6 +10,13 @@
     
     "params": [
         {
+            "name": "use_original_schema_and_infer_numeric",
+            "label": "Use original SAS schema and infer numeric types",
+            "type": "BOOLEAN",
+            "defaultValue": false,
+            "description": "Use SAS text and date types. With a DSS schema, respect saved numeric and temporal types (UTC for date/datetimetz). Otherwise, infer numeric types from the first chunk."
+        },
+        {
             "name": "chunksize",
             "label" : "Chunk size while reading",
             "type": "INT",
