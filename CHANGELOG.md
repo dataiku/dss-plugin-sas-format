@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 1.6.0 - Enhancement release - 2026-12-30
+
+- Added supported Python versions: 3.13, 3.14
+- Makefile cleanup: release_info.json lines removed
+- Set "corePackagesSet": "AUTO" to let DSS select the appropriate package
+- Updated tags
+
 ## Version 1.5.1 - Bugfix release - 2025-07-07
 
 - Fix detection of schema of .xport files
