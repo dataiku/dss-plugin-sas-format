@@ -7,7 +7,7 @@
     "PYTHON313",
     "PYTHON314"
   ],
-  "corePackagesSet": "PANDAS22",
+  "corePackagesSet": "AUTO",
   "forceConda": false,
   "installCorePackages": true,
   "installJupyterSupport": false

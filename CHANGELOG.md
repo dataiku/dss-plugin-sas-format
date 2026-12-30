@@ -4,6 +4,7 @@
 
 - Added supported Python versions: 3.13, 3.14
 - Makefile cleanup: release_info.json lines removed
+- Set "corePackagesSet": "AUTO" to let DSS select the appropriate package
 
 ## Version 1.5.1 - Bugfix release - 2025-07-07
 
